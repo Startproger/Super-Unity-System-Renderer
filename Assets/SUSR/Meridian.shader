@@ -41,7 +41,7 @@ Shader "SUSR/Meridian"
    float4x4 _SunVP;
    float3 _SunColor,_SunDir,_Horizon;
    float4 _Air,_ShadowParams;
-   float _CastSun;
+   float _CastSun, _SusrSpecularFilter;
 
    struct A {float4 p:POSITION;float3 n:NORMAL;float4 t:TANGENT;float2 uv:TEXCOORD0;float2 lm:TEXCOORD1;UNITY_VERTEX_INPUT_INSTANCE_ID};
    struct B {float4 p:SV_POSITION;float2 uv:TEXCOORD0;float3 world:TEXCOORD1;float3 n:TEXCOORD2;float4 t:TEXCOORD3;float2 lm:TEXCOORD4;};
@@ -78,7 +78,9 @@ Shader "SUSR/Meridian"
      n=normalize(t*map.x+cross(n,t)*i.t.w*map.y+n*map.z);
      float3 delta=_WorldSpaceCameraPos-i.world;
      float dist=length(delta);
-     float3 v=delta/max(.001,dist);
+     float3 v=unity_OrthoParams.w>.5 ? UNITY_MATRIX_V[2].xyz : delta/max(.001,dist);
+     float3 nx=ddx(n),ny=ddy(n);
+     float variance=min(.025,_SusrSpecularFilter*(dot(nx,nx)+dot(ny,ny)));
      float4 base=tex2D(_BaseMap,i.uv)*_BaseColor;
      #if defined(_SUSR_CLIP)
         clip(base.a-_Cutoff);
@@ -91,7 +93,9 @@ Shader "SUSR/Meridian"
      float3 color=base.rgb;
      float3 f0=lerp(.04,color,metal),diff=color*(1-metal);
      float nv=max(.001,saturate(dot(n,v)));
-     float rough=max(.075,1-smooth),a2=rough*rough*rough*rough;
+     float rough=max(.075,1-smooth);
+     float a2=min(1,rough*rough*rough*rough+variance);
+     rough=sqrt(sqrt(a2));
      float3 r=reflect(-v,n);
      float3 env=texCUBElod(_Studio,float4(r,rough*(1.6-.6*rough)*_Air.z)).rgb;
      float3 fresnel=f0+(max(1-rough,f0)-f0)*fifth(1-nv);

@@ -39,3 +39,5 @@ MonoBehaviour:
   threshold: 1
   contactAO: 0.54
   edgeSmoothing: 1
+  sampling: 4
+  specularFilter: 0.12

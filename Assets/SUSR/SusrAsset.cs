@@ -39,7 +39,14 @@ namespace SUSR
         [Range(0,1)]public float bloom=.21f;
         [Range(.2f,5)]public float threshold=1;
         [Range(0,1)]public float contactAO=.54f;
+        [Header("Anti-aliasing")]
+        [Tooltip("Master switch for smoothing. Turn off for a raw comparison.")]
         public bool edgeSmoothing=true;
+        public enum Sampling { Spatial=1, MSAA2x=2, MSAA4x=4 }
+        [Tooltip("MSAA requires Allow MSAA on the camera. Unsupported targets fall back to spatial filtering.")]
+        public Sampling sampling=Sampling.MSAA4x;
+        [Tooltip("Reduce sparkling highlights on fine surface details.")]
+        [Range(0,.5f)] public float specularFilter=.12f;
         protected override RenderPipeline CreatePipeline(){
             if(!composite)composite=Shader.Find("Hidden/SUSR/Lens");
             return new SusrPipeline(this);

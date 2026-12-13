@@ -77,28 +77,35 @@ Shader "Hidden/SUSR/Lens"
     }
     float4 horizontal(v2f_img i):SV_Target{return gaussian(i.uv,float2(_Pixel.z,0));}
     float4 vertical(v2f_img i):SV_Target{return gaussian(i.uv,float2(0,_Pixel.w));}
-    float eye(float2 uv){return LinearEyeDepth(SAMPLE_DEPTH_TEXTURE(_SusrDepth,uv));}
-    // Paired samples suppress flat slopes. This is local contact shading, not ray tracing.
+    float eye(float2 uv){
+        float raw=SAMPLE_DEPTH_TEXTURE(_SusrDepth,uv);
+        if(unity_OrthoParams.w<.5)return LinearEyeDepth(raw);
+        #if defined(UNITY_REVERSED_Z)
+            raw=1-raw;
+        #endif
+        return lerp(_ProjectionParams.y,_ProjectionParams.z,raw);
+    }
     float contact(float2 uv,float2 stepSize,float z){
         float2 dz=z-float2(eye(uv+stepSize),eye(uv-stepSize));
         float2 w=saturate((dz-.007)*26)*saturate(1-abs(dz)*2);
         return (w.x+w.y)*saturate((dz.x+dz.y)*16);
     }
+    // Single-sample fallback. Narrow, directional taps preserve straight edges.
+    float3 smoothEdges(float2 uv,float3 c){
+        float2 d=.6*_Pixel.xy;
+        float a=luma(readColor(uv+d)),b=luma(readColor(uv-d));
+        d.y=-d.y;
+        float e=luma(readColor(uv+d)),f=luma(readColor(uv-d));
+        float hi=max(max(a,b),max(e,f)),lo=min(min(a,b),min(e,f));
+        float2 slope=float2(a-b-e+f,b-a-e+f);
+        float2 offset=slope*_Pixel.xy*(.49/max(.0001,max(abs(slope.x),abs(slope.y))));
+        float3 filtered=.5*(readColor(uv-offset)+readColor(uv+offset));
+        return lerp(c,filtered,smoothstep(.09,.5,(hi-lo)/(.04+hi))*.76);
+    }
     float4 finish(v2f_img i):SV_Target{
         float2 uv=i.uv;
         float3 c=readColor(uv);
-        if(_FilterEdges>.5){
-            // Estimate the edge direction from four bilinear taps in HDR.
-            float2 d=.6*_Pixel.xy;
-            float a=luma(readColor(uv+d)),b=luma(readColor(uv-d));
-            d.y=-d.y;
-            float e=luma(readColor(uv+d)),f=luma(readColor(uv-d));
-            float hi=max(max(a,b),max(e,f)),lo=min(min(a,b),min(e,f));
-            float2 slope=float2(a-b-e+f,b-a-e+f);
-            float2 offset=slope*_Pixel.xy*(.49/max(.0001,max(abs(slope.x),abs(slope.y))));
-            float3 filtered=.5*(readColor(uv-offset)+readColor(uv+offset));
-            c=lerp(c,filtered,smoothstep(.09,.5,(hi-lo)/(.04+hi))*.76);
-        }
+        if(_FilterEdges>0)c=smoothEdges(uv,c);
         if(_Lens.w>0){
             float z=eye(uv);
             float2 s=_Pixel.xy*clamp(64/max(1,z),2,13);
@@ -114,6 +121,35 @@ Shader "Hidden/SUSR/Lens"
         return float4(c,1);
     }
 
+    // Load matching colour and depth samples directly by raster coordinate.
+    // The weight limits very bright subpixel highlights before the filmic curve.
+    Texture2DMS<float4> _SusrColorMS;
+    Texture2DMS<float> _SusrDepthMS;
+    float4 screenTriangle(uint id:SV_VertexID):SV_POSITION {
+        return float4(float2((id<<1)&2,id&2)*2-1,0,1);
+    }
+    struct Resolved { float4 color:SV_Target0; float depth:SV_Depth; };
+    Resolved resolvePixel(int2 pixel,int count){
+        float4 sum=0;
+        float z=_SusrDepthMS.Load(pixel,0);
+        [unroll] for(int j=0;j<count;j++){
+            float3 c=min(_SusrColorMS.Load(pixel,j).rgb,64000);
+            float w=rcp(1+_Lens.x*luma(c));
+            sum+=float4(c,1)*w;
+            float raw=_SusrDepthMS.Load(pixel,j);
+            #if defined(UNITY_REVERSED_Z)
+                z=max(z,raw);
+            #else
+                z=min(z,raw);
+            #endif
+        }
+        Resolved o;
+        o.color=float4(sum.rgb/sum.a,1);
+        o.depth=z;
+        return o;
+    }
+    Resolved resolveTwo(float4 p:SV_POSITION){return resolvePixel(int2(p.xy),2);}
+    Resolved resolveFour(float4 p:SV_POSITION){return resolvePixel(int2(p.xy),4);}
     ENDHLSL
     Pass {
         HLSLPROGRAM
@@ -144,5 +180,21 @@ Shader "Hidden/SUSR/Lens"
         ENDHLSL
     }
 
+    Pass {
+        ZWrite On
+        HLSLPROGRAM
+        #pragma target 4.5
+        #pragma vertex screenTriangle
+        #pragma fragment resolveTwo
+        ENDHLSL
+    }
+    Pass {
+        ZWrite On
+        HLSLPROGRAM
+        #pragma target 4.5
+        #pragma vertex screenTriangle
+        #pragma fragment resolveFour
+        ENDHLSL
+    }
  }
 }

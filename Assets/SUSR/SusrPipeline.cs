@@ -21,6 +21,8 @@ namespace SUSR
         static readonly int hdr=Shader.PropertyToID("_SusrHdr"), depth=Shader.PropertyToID("_SusrDepth"),
             bright=Shader.PropertyToID("_SusrBright"), blur=Shader.PropertyToID("_SusrBlur");
         static readonly ShaderTagId litTag=new ShaderTagId("SusrLit"),shadowTag=new ShaderTagId("ShadowCaster");
+        static readonly int msColor=Shader.PropertyToID("_SusrColorMS"),msDepth=Shader.PropertyToID("_SusrDepthMS");
+        public static int LastSamples {get;private set;}
         RenderTexture shadow;
         Matrix4x4 lastVP;
         int lastMask;
@@ -107,6 +109,50 @@ namespace SUSR
             lastVP=vp;lastMask=sunView.cullingMask;mapRevision=revision;
             return true;
         }
+        // Both attachments must support the same sample count and be readable in a shader.
+        int BeginTargets(Camera cam,int w,int h,RenderTextureFormat format)
+        {
+            var color=new RenderTextureDescriptor(w,h,format,0);
+            var z=new RenderTextureDescriptor(w,h,RenderTextureFormat.Depth,32);
+            int requested=cfg.edgeSmoothing && cam.allowMSAA ? (int)cfg.sampling : 1;
+            if(requested>=2 && SystemInfo.supportsMultisampledTextures!=0 &&
+               !SystemInfo.supportsMultisampleAutoResolve && fx.passCount>=6)
+            {
+                color.bindMS=z.bindMS=true;
+                for(int n=requested>=4?4:2;n>=2;n/=2)
+                {
+                    color.msaaSamples=z.msaaSamples=n;
+                    if(SystemInfo.GetRenderTextureSupportedMSAASampleCount(color)!=n ||
+                       SystemInfo.GetRenderTextureSupportedMSAASampleCount(z)!=n)continue;
+                    cmd.GetTemporaryRT(msColor,color,FilterMode.Point);
+                    cmd.GetTemporaryRT(msDepth,z,FilterMode.Point);
+                    cmd.SetRenderTarget(new RenderTargetIdentifier(msColor),new RenderTargetIdentifier(msDepth));
+                    return n;
+                }
+            }
+            cmd.GetTemporaryRT(hdr,w,h,0,FilterMode.Bilinear,format);
+            cmd.GetTemporaryRT(depth,w,h,32,FilterMode.Point,RenderTextureFormat.Depth);
+            cmd.SetRenderTarget(new RenderTargetIdentifier(hdr),new RenderTargetIdentifier(depth));
+            return 1;
+        }
+
+        void ResolveTargets(int samples,int w,int h,RenderTextureFormat format)
+        {
+            cmd.BeginSample("SUSR.Resolve");
+            cmd.GetTemporaryRT(hdr,w,h,0,FilterMode.Bilinear,format);
+            // Use a matching depth attachment so a larger offscreen target is not
+            // clipped to the display by a depthless MRT on Direct3D.
+            cmd.GetTemporaryRT(depth,w,h,32,FilterMode.Point,RenderTextureFormat.Depth);
+            cmd.SetRenderTarget(new RenderTargetIdentifier(hdr),new RenderTargetIdentifier(depth));
+            cmd.SetViewport(new Rect(0,0,w,h));
+            cmd.SetGlobalTexture(msColor,new RenderTargetIdentifier(msColor));
+            cmd.SetGlobalTexture(msDepth,new RenderTargetIdentifier(msDepth),RenderTextureSubElement.Depth);
+            cmd.DrawProcedural(Matrix4x4.identity,fx,samples==2?4:5,MeshTopology.Triangles,3);
+            cmd.ReleaseTemporaryRT(msColor);
+            cmd.ReleaseTemporaryRT(msDepth);
+            cmd.EndSample("SUSR.Resolve");
+        }
+
         void RenderOne(ScriptableRenderContext ctx,Camera cam)
         {
 #if UNITY_EDITOR
@@ -134,13 +180,13 @@ namespace SUSR
             ctx.SetupCameraProperties(cam);
             cmd.SetGlobalFloat("_CastSun",shadowed?1:0);
             int w=Mathf.Max(1,cam.pixelWidth),h=Mathf.Max(1,cam.pixelHeight);
-            w=Mathf.Max(1,Mathf.RoundToInt(w*cfg.renderScale));
-            h=Mathf.Max(1,Mathf.RoundToInt(h*cfg.renderScale));
+            float scale=Mathf.Clamp(cfg.renderScale,.5f,1);
+            w=Mathf.Clamp(Mathf.RoundToInt(w*scale),1,SystemInfo.maxTextureSize);
+            h=Mathf.Clamp(Mathf.RoundToInt(h*scale),1,SystemInfo.maxTextureSize);
             int qw=Mathf.Max(1,w/4),qh=Mathf.Max(1,h/4);
             var format=SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float)?RenderTextureFormat.RGB111110Float:RenderTextureFormat.ARGBHalf;
-            cmd.GetTemporaryRT(hdr,w,h,0,FilterMode.Bilinear,format);
-            cmd.GetTemporaryRT(depth,w,h,32,FilterMode.Point,RenderTextureFormat.Depth);
-            cmd.SetRenderTarget(new RenderTargetIdentifier(hdr),new RenderTargetIdentifier(depth));
+            int samples=LastSamples=BeginTargets(cam,w,h,format);
+            cmd.SetGlobalFloat("_SusrSpecularFilter",cfg.edgeSmoothing?cfg.specularFilter:0);
             cmd.ClearRenderTarget(true,true,cam.backgroundColor.linear);
             cmd.BeginSample("SUSR.Forward");
             Draw(ctx,cam,cull,litTag);
@@ -154,6 +200,7 @@ namespace SUSR
             cmd.EndSample("SUSR.Forward");
             cmd.SetGlobalVector("_Lens",new Vector4(Mathf.Pow(2,cfg.exposure),cfg.threshold,cfg.bloom,cfg.contactAO));
             cmd.SetGlobalVector("_Pixel",new Vector4(1f/w,1f/h,1f/qw,1f/qh));
+            if(samples>1)ResolveTargets(samples,w,h,format);
             cmd.BeginSample("SUSR.Lens");
             bool shafts=cfg.shaftIntensity>0 && shadowed && !cam.orthographic;
             cmd.SetGlobalFloat("_ShaftIntensity",shafts?cfg.shaftIntensity:0);
@@ -169,7 +216,7 @@ namespace SUSR
                 cmd.ReleaseTemporaryRT(blur);
             }
             RenderTargetIdentifier output=cam.targetTexture ? new RenderTargetIdentifier(cam.targetTexture) : new RenderTargetIdentifier(BuiltinRenderTextureType.CameraTarget);
-            cmd.SetGlobalFloat("_FilterEdges",cfg.edgeSmoothing?1f:0f);
+            cmd.SetGlobalFloat("_FilterEdges",cfg.edgeSmoothing && samples==1?1f:0f);
             cmd.Blit(hdr,output,fx,3);
             if(cfg.bloom>0 || shafts)cmd.ReleaseTemporaryRT(bright);
             cmd.ReleaseTemporaryRT(hdr);cmd.ReleaseTemporaryRT(depth);
