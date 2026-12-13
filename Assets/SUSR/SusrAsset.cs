@@ -1,0 +1,43 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+namespace SUSR
+{
+    [CreateAssetMenu(menuName="Rendering/SUSR Pipeline")]
+    public sealed class SusrAsset : RenderPipelineAsset<SusrPipeline>
+    {
+        public Shader composite;
+        public Material fallback;
+        public override Shader defaultShader => fallback ? fallback.shader : Shader.Find("SUSR/Meridian");
+        public override Material defaultMaterial => fallback;
+        public Cubemap environment;
+        [Header("Sun • orthographic shadow volume")]
+        public Vector3 shadowCenter = new Vector3(0,3,3);
+        [Range(4,120)] public float shadowRadius = 20;
+        public enum MapSize { Low=512, Medium=1024, High=2048, Ultra=4096 }
+        public MapSize resolution = MapSize.High;
+        [Range(0,0.15f)]public float bias=.028f;
+        [Tooltip("Only if all casters are stationary, or call SusrPipeline.InvalidateShadows when a caster changes.")]
+        public bool cacheStaticCasters;
+        public bool softShadows=true;
+        [Header("Lighting")]
+        [Range(0,8)]public int pointBudget=4;
+        [Range(0,2)]public float ambient=.48f;
+        [Range(0,.1f)]public float haze=.007f;
+        public Color horizon=new Color(.5f,.65f,.8f);
+        [Header("Lens")]
+        [Range(-4,4)]public float exposure=0;
+        [Range(0,1)]public float bloom=.21f;
+        [Range(.2f,5)]public float threshold=1;
+        [Range(0,1)]public float contactAO=.54f;
+        public bool edgeSmoothing=true;
+        protected override RenderPipeline CreatePipeline(){
+            if(!composite)composite=Shader.Find("Hidden/SUSR/Lens");
+            return new SusrPipeline(this);
+        }
+#if UNITY_EDITOR
+        protected override void OnValidate(){
+            SusrPipeline.InvalidateShadows();base.OnValidate();
+        }
+#endif
+    }
+}
