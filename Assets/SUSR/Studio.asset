@@ -21,7 +21,16 @@ MonoBehaviour:
   bias: 0.028
   cacheStaticCasters: 0
   softShadows: 1
-  pointBudget: 4
+  pointBudget: 512
+  clustered: 1
+  localShadowFaces: 16
+  localAtlas: 2048
+  shadowDistance: 65
+  cascades: 1
+  sceneProbes: 0
+  bakedLighting: 0
+  renderScale: 1
+  shaftIntensity: 0
   ambient: 0.48
   haze: 0.007
   horizon: {r: 0.5, g: 0.65, b: 0.8, a: 1}

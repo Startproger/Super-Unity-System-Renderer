@@ -10,13 +10,17 @@ namespace SUSR
         readonly Material fx;
         readonly Camera sunView;
         readonly CommandBuffer cmd=new CommandBuffer{name="SUSR • Meridian"};
-        readonly Vector4[] positions=new Vector4[8], colors=new Vector4[8];
-        readonly float[] importance=new float[8];
-        readonly Vector4[] cones=new Vector4[8], coneRemap=new Vector4[8];
+        readonly LightGrid grid=new LightGrid();
+        readonly ShadowAtlas atlas=new ShadowAtlas();
+        public static int VisibleLights {get;private set;}
+        public static int ActiveLights {get;private set;}
+        public static int AtlasFaces {get;private set;}
+        public static int RequestedFaces {get;private set;}
+        internal static void ReleaseTexture(RenderTexture texture)=>Destroy(texture);
         readonly bool oldLinear;
         static readonly int hdr=Shader.PropertyToID("_SusrHdr"), depth=Shader.PropertyToID("_SusrDepth"),
             bright=Shader.PropertyToID("_SusrBright"), blur=Shader.PropertyToID("_SusrBlur");
-        static readonly ShaderTagId litTag=new ShaderTagId("SusrLit"),shadowTag=new ShaderTagId("SusrShadow");
+        static readonly ShaderTagId litTag=new ShaderTagId("SusrLit"),shadowTag=new ShaderTagId("ShadowCaster");
         RenderTexture shadow;
         Matrix4x4 lastVP;
         int lastMask;
@@ -48,6 +52,8 @@ namespace SUSR
         {
             GraphicsSettings.lightsUseLinearIntensity=oldLinear;
             if(sunView)Destroy(sunView.gameObject);
+            grid.Dispose();
+            atlas.Dispose();
             Destroy(shadow);Destroy(fx);cmd.Release();
             base.Dispose(disposing);
         }
@@ -56,6 +62,11 @@ namespace SUSR
         {
             var sort=new SortingSettings(cam){criteria=transparent?SortingCriteria.CommonTransparent:SortingCriteria.CommonOpaque};
             var settings=new DrawingSettings(tag,sort){enableInstancing=true,perObjectData=PerObjectData.None};
+            if(tag==litTag)
+            {
+                if(cfg.sceneProbes)settings.perObjectData|=PerObjectData.ReflectionProbes|PerObjectData.LightProbe;
+                if(cfg.bakedLighting)settings.perObjectData|=PerObjectData.Lightmaps|PerObjectData.LightProbe;
+            }
             var filter=new FilteringSettings(transparent?RenderQueueRange.transparent:RenderQueueRange.opaque,cam.cullingMask);
             if(tag==shadowTag)filter.renderingLayerMask=1;
             var parameters=new RendererListParams(culled,settings,filter);
@@ -96,63 +107,35 @@ namespace SUSR
             lastVP=vp;lastMask=sunView.cullingMask;mapRevision=revision;
             return true;
         }
-        Light Lighting(Camera cam,CullingResults cull)
-        {
-            int count=0;
-            Light sun=null;Color direct=Color.black;
-            var origin=cam.transform.position;
-            // Keep a bounded set of lights. Visible Lights intensity is already linear.
-            foreach(var l in cull.visibleLights){
-                if(l.lightType==LightType.Directional){
-                    if(!sun || l.light==RenderSettings.sun){sun=l.light;direct=l.finalColor;}
-                }
-                bool spot=l.lightType==LightType.Spot;
-                if((!spot&&l.lightType!=LightType.Point)||cfg.pointBudget<1)continue;
-                Vector3 pos=l.localToWorldMatrix.GetColumn(3);
-                float weight=l.finalColor.maxColorComponent*l.range*l.range/(1+(pos-origin).sqrMagnitude);
-                int i=count;
-                while(i>0 && importance[i-1]<weight){
-                    if(i<cfg.pointBudget){
-                        importance[i]=importance[i-1];positions[i]=positions[i-1];colors[i]=colors[i-1];
-                        cones[i]=cones[i-1];coneRemap[i]=coneRemap[i-1];
-                    }
-                    i--;
-                }
-                if(i>=cfg.pointBudget)continue;
-                importance[i]=weight;
-                positions[i]=new Vector4(pos.x,pos.y,pos.z,1/Mathf.Max(.01f,l.range*l.range));
-                cones[i]=Vector4.zero;coneRemap[i]=new Vector4(0,1,0,0);
-                if(spot){
-                    cones[i]=-l.localToWorldMatrix.GetColumn(2);
-                    float lo=Mathf.Cos(.5f*l.spotAngle*Mathf.Deg2Rad);
-                    float hi=Mathf.Cos(.5f*l.light.innerSpotAngle*Mathf.Deg2Rad);
-                    float scale=1/Mathf.Max(.0001f,hi-lo);
-                    coneRemap[i]=new Vector4(scale,-lo*scale,0,0);
-                }
-                colors[i]=l.finalColor;count=Mathf.Min(count+1,cfg.pointBudget);
-            }
-            cmd.SetGlobalVectorArray("_Bulbs",positions);cmd.SetGlobalVectorArray("_Flux",colors);
-            cmd.SetGlobalVectorArray("_Cones",cones);cmd.SetGlobalVectorArray("_ConeRemap",coneRemap);
-            cmd.SetGlobalInt("_BulbCount",count);
-            cmd.SetGlobalVector("_SunDir",sun?-sun.transform.forward:Vector3.up);
-            cmd.SetGlobalVector("_SunColor",direct);
-            cmd.SetGlobalTexture("_Studio",cfg.environment);
-            cmd.SetGlobalVector("_Horizon",cfg.horizon.linear);
-            cmd.SetGlobalVector("_Air",new Vector4(cfg.ambient,cfg.haze,cfg.environment?cfg.environment.mipmapCount-1:0,0));
-            return sun;
-        }
         void RenderOne(ScriptableRenderContext ctx,Camera cam)
         {
 #if UNITY_EDITOR
             if(cam.cameraType==CameraType.SceneView)ScriptableRenderContext.EmitWorldGeometryForSceneView(cam);
 #endif
             if(!cam.TryGetCullingParameters(out var p))return;
+            p.maximumVisibleLights=1024;
+            p.shadowDistance=Mathf.Min(cfg.shadowDistance,cam.farClipPlane);
+            p.cullingOptions|=CullingOptions.ShadowCasters;
             var cull=ctx.Cull(ref p);
-            var sun=Lighting(cam,cull);
-            bool shadowed=Shadow(ctx,sun,cam);
+            var sun=grid.Gather(cam,cull,cfg,cmd);
+            bool hasSun=sun && sun.shadows!=LightShadows.None;
+            bool shadowed=atlas.Render(ctx,cmd,cull,grid,cfg,hasSun && cfg.cascades);
+            if(hasSun && !cfg.cascades)shadowed=Shadow(ctx,sun,cam);
+            grid.Upload(cmd,cfg.clustered,grid.Count<=8 && atlas.Used==0 && !cfg.cascades);
+            VisibleLights=grid.Visible;
+            ActiveLights=grid.Count;
+            AtlasFaces=atlas.Used;
+            RequestedFaces=atlas.Requested;
+            cmd.SetGlobalMatrix("_GridVP",cam.projectionMatrix*cam.worldToCameraMatrix);
+            cmd.SetGlobalTexture("_Studio",cfg.environment);
+            cmd.SetGlobalVector("_Horizon",cfg.horizon.linear);
+            cmd.SetGlobalVector("_Air",new Vector4(cfg.ambient,cfg.haze,cfg.environment?cfg.environment.mipmapCount-1:0,cfg.sceneProbes?1:0));
+            cmd.SetGlobalFloat("_ReadBake",cfg.bakedLighting?1:0);
             ctx.SetupCameraProperties(cam);
             cmd.SetGlobalFloat("_CastSun",shadowed?1:0);
             int w=Mathf.Max(1,cam.pixelWidth),h=Mathf.Max(1,cam.pixelHeight);
+            w=Mathf.Max(1,Mathf.RoundToInt(w*cfg.renderScale));
+            h=Mathf.Max(1,Mathf.RoundToInt(h*cfg.renderScale));
             int qw=Mathf.Max(1,w/4),qh=Mathf.Max(1,h/4);
             var format=SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float)?RenderTextureFormat.RGB111110Float:RenderTextureFormat.ARGBHalf;
             cmd.GetTemporaryRT(hdr,w,h,0,FilterMode.Bilinear,format);
@@ -161,12 +144,25 @@ namespace SUSR
             cmd.ClearRenderTarget(true,true,cam.backgroundColor.linear);
             cmd.BeginSample("SUSR.Forward");
             Draw(ctx,cam,cull,litTag);
+            if(cam.clearFlags==CameraClearFlags.Skybox && RenderSettings.skybox)
+            {
+                var sky=ctx.CreateSkyboxRendererList(cam);
+                cmd.DrawRendererList(sky);
+            }
             Draw(ctx,cam,cull,litTag,true);
+            cmd.DisableShaderKeyword("SUSR_SIMPLE");
             cmd.EndSample("SUSR.Forward");
             cmd.SetGlobalVector("_Lens",new Vector4(Mathf.Pow(2,cfg.exposure),cfg.threshold,cfg.bloom,cfg.contactAO));
             cmd.SetGlobalVector("_Pixel",new Vector4(1f/w,1f/h,1f/qw,1f/qh));
             cmd.BeginSample("SUSR.Lens");
-            if(cfg.bloom>0){
+            bool shafts=cfg.shaftIntensity>0 && shadowed && !cam.orthographic;
+            cmd.SetGlobalFloat("_ShaftIntensity",shafts?cfg.shaftIntensity:0);
+            if(shafts)
+            {
+                var inverse=(GL.GetGPUProjectionMatrix(cam.projectionMatrix,true)*cam.worldToCameraMatrix).inverse;
+                cmd.SetGlobalMatrix("_SusrInverse",inverse);
+            }
+            if(cfg.bloom>0 || shafts){
                 cmd.GetTemporaryRT(bright,qw,qh,0,FilterMode.Bilinear,format);
                 cmd.GetTemporaryRT(blur,qw,qh,0,FilterMode.Bilinear,format);
                 cmd.Blit(hdr,bright,fx,0);cmd.Blit(bright,blur,fx,1);cmd.Blit(blur,bright,fx,2);
@@ -175,7 +171,7 @@ namespace SUSR
             RenderTargetIdentifier output=cam.targetTexture ? new RenderTargetIdentifier(cam.targetTexture) : new RenderTargetIdentifier(BuiltinRenderTextureType.CameraTarget);
             cmd.SetGlobalFloat("_FilterEdges",cfg.edgeSmoothing?1f:0f);
             cmd.Blit(hdr,output,fx,3);
-            if(cfg.bloom>0)cmd.ReleaseTemporaryRT(bright);
+            if(cfg.bloom>0 || shafts)cmd.ReleaseTemporaryRT(bright);
             cmd.ReleaseTemporaryRT(hdr);cmd.ReleaseTemporaryRT(depth);
             cmd.EndSample("SUSR.Lens");
             Flush(ctx);

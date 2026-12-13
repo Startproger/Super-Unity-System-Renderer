@@ -20,7 +20,7 @@ namespace SUSR.Editor
             Selection.activeObject=asset;
             Debug.Log("SUSR active on "+QualitySettings.names[QualitySettings.GetQualityLevel()]);
         }
-        [MenuItem("Tools/SUSR/Convert opaque materials on selected objects")]
+        [MenuItem("Tools/SUSR/Convert materials on selected objects")]
         public static void ConvertSelection(){
             var copies=new Dictionary<Material,Material>();
             int group=Undo.GetCurrentGroup();Undo.SetCurrentGroupName("Apply SUSR copies");
@@ -29,14 +29,15 @@ namespace SUSR.Editor
                 foreach(var r in obj.GetComponentsInChildren<Renderer>(true)){
                     var array=r.sharedMaterials;bool change=false;
                     for(int i=0;i<array.Length;i++){
-                        var src=array[i];if(!src || src.renderQueue>2500)continue;
+                        var src=array[i];if(!src)continue;
                         string name=src.shader.name;
                         if(name!="Standard" && name!="Universal Render Pipeline/Lit" && name!="HDRP/Lit")continue;
-                        if(src.HasProperty("_Surface") && src.GetFloat("_Surface")>0)continue;
+                        bool alpha=src.renderQueue>2500 || (src.HasProperty("_Surface") && src.GetFloat("_Surface")>0);
                         if(!copies.TryGetValue(src,out var copy)){
                             if(!AssetDatabase.IsValidFolder("Assets/SUSR Copies"))AssetDatabase.CreateFolder("Assets","SUSR Copies");
                             copy=new Material(Shader.Find("SUSR/Meridian")){enableInstancing=true};
                             copy.SetColor("_BaseColor",src.GetColor(name=="Standard"?"_Color":"_BaseColor"));
+                            if(alpha)MeridianInspector.SetBlend(copy,true);
                             copy.SetFloat("_Metallic",src.GetFloat("_Metallic"));
                             copy.SetFloat("_Smoothness",src.GetFloat(name=="Standard"?"_Glossiness":"_Smoothness"));
                             string tex=name=="Standard"?"_MainTex":name=="HDRP/Lit"?"_BaseColorMap":"_BaseMap";

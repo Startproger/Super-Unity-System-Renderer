@@ -7,3 +7,7 @@ Copy Assets/SUSR and Assets/SUSR.meta into your project's Assets folder. In Unit
 ## 0.1
 
 Forward PBR renderer with up to eight local lights, a directional shadow map, HDR color, bloom, edge smoothing and contact shading.
+
+## 0.2
+
+Screen tiles and depth slices select relevant lights from up to 512 visible local sources. Adds directional shadow cascades, a local shadow atlas for point and spot lights, sunlight scattering, alpha blending and render scaling.

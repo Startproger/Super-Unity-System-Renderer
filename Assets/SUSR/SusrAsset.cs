@@ -20,7 +20,17 @@ namespace SUSR
         public bool cacheStaticCasters;
         public bool softShadows=true;
         [Header("Lighting")]
-        [Range(0,8)]public int pointBudget=4;
+        [Range(0,512)] public int pointBudget=512;
+        public bool clustered=true;
+        [Range(0,64)] public int localShadowFaces=16;
+        public MapSize localAtlas=MapSize.High;
+        [Range(5,250)] public float shadowDistance=65;
+        [Tooltip("Use two camera-relative cascades instead of the fixed static sun volume.")]
+        public bool cascades=true;
+        public bool sceneProbes;
+        public bool bakedLighting;
+        [Range(.5f,1)] public float renderScale=1;
+        [Range(0,1)] public float shaftIntensity;
         [Range(0,2)]public float ambient=.48f;
         [Range(0,.1f)]public float haze=.007f;
         public Color horizon=new Color(.5f,.65f,.8f);
