@@ -6,10 +6,14 @@ namespace SUSR
 {
     public sealed class SusrPipeline : RenderPipeline
     {
+        readonly Dictionary<Camera,TemporalHistory> histories=new Dictionary<Camera,TemporalHistory>();
+        readonly List<Camera> unused=new List<Camera>();
+        static readonly int currentColor=Shader.PropertyToID("_SusrCurrentColor");
+        static readonly int reflection=Shader.PropertyToID("_SusrReflection");
         readonly SusrAsset cfg;
         readonly Material fx;
         readonly Camera sunView;
-        readonly CommandBuffer cmd=new CommandBuffer{name="SUSR • Meridian"};
+        readonly CommandBuffer cmd=new CommandBuffer{name="SUSR вЂў Meridian"};
         readonly LightGrid grid=new LightGrid();
         readonly ShadowAtlas atlas=new ShadowAtlas();
         public static int VisibleLights {get;private set;}
@@ -41,7 +45,7 @@ namespace SUSR
             oldLinear=GraphicsSettings.lightsUseLinearIntensity;
             GraphicsSettings.lightsUseLinearIntensity=true;
             fx=new Material(cfg.composite){hideFlags=HideFlags.HideAndDontSave};
-            var go=new GameObject("SUSR • sun frustum"){hideFlags=HideFlags.HideAndDontSave};
+            var go=new GameObject("SUSR вЂў sun frustum"){hideFlags=HideFlags.HideAndDontSave};
             sunView=go.AddComponent<Camera>();sunView.enabled=false;sunView.orthographic=true;
             sunView.useOcclusionCulling=false;sunView.aspect=1;
         }
@@ -54,6 +58,8 @@ namespace SUSR
         {
             GraphicsSettings.lightsUseLinearIntensity=oldLinear;
             if(sunView)Destroy(sunView.gameObject);
+            foreach(var history in histories.Values)history.Dispose();
+            histories.Clear();
             grid.Dispose();
             atlas.Dispose();
             Destroy(shadow);Destroy(fx);cmd.Release();
@@ -90,7 +96,7 @@ namespace SUSR
             if(fresh){
                 Destroy(shadow);
                 shadow=new RenderTexture(res,res,16,RenderTextureFormat.Shadowmap,RenderTextureReadWrite.Linear){
-                    name="SUSR • directional depth",hideFlags=HideFlags.HideAndDontSave,filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
+                    name="SUSR вЂў directional depth",hideFlags=HideFlags.HideAndDontSave,filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
                 shadow.Create();
             }
             cmd.SetGlobalMatrix("_SunVP",vp);
@@ -114,7 +120,7 @@ namespace SUSR
         {
             var color=new RenderTextureDescriptor(w,h,format,0);
             var z=new RenderTextureDescriptor(w,h,RenderTextureFormat.Depth,32);
-            int requested=cfg.edgeSmoothing && cam.allowMSAA ? (int)cfg.sampling : 1;
+            int requested=cfg.edgeSmoothing && cam.allowMSAA && cfg.sampling!=SusrAsset.Sampling.Temporal ? (int)cfg.sampling : 1;
             if(requested>=2 && SystemInfo.supportsMultisampledTextures!=0 &&
                !SystemInfo.supportsMultisampleAutoResolve && fx.passCount>=6)
             {
@@ -153,6 +159,21 @@ namespace SUSR
             cmd.EndSample("SUSR.Resolve");
         }
 
+        TemporalHistory PrepareHistory(Camera cam,int width,int height)
+        {
+            bool enabled=cfg.edgeSmoothing && cfg.sampling==SusrAsset.Sampling.Temporal &&
+                cam.cameraType==CameraType.Game && !cam.orthographic && !cam.stereoEnabled &&
+                Application.isPlaying && SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
+            histories.TryGetValue(cam,out var history);
+            if(!enabled)
+            {
+                if(history!=null){history.Dispose();histories.Remove(cam);}
+                return null;
+            }
+            if(history==null)histories.Add(cam,history=new TemporalHistory());
+            return history.Prepare(cam,width,height) ? history : null;
+        }
+
         void RenderOne(ScriptableRenderContext ctx,Camera cam)
         {
 #if UNITY_EDITOR
@@ -185,9 +206,22 @@ namespace SUSR
             h=Mathf.Clamp(Mathf.RoundToInt(h*scale),1,SystemInfo.maxTextureSize);
             int qw=Mathf.Max(1,w/4),qh=Mathf.Max(1,h/4);
             var format=SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float)?RenderTextureFormat.RGB111110Float:RenderTextureFormat.ARGBHalf;
+            var history=PrepareHistory(cam,w,h);
+            Vector2 jitter=history?.Jitter ?? Vector2.zero;
+            var viewProjection=GL.GetGPUProjectionMatrix(cam.projectionMatrix,true)*cam.worldToCameraMatrix;
+            viewProjection.SetRow(0,viewProjection.GetRow(0)+jitter.x*viewProjection.GetRow(3));
+            viewProjection.SetRow(1,viewProjection.GetRow(1)+jitter.y*viewProjection.GetRow(3));
+            bool ssr=cfg.reflections>0 && !cam.orthographic && !cam.stereoEnabled &&
+                SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
+            if(ssr)format=RenderTextureFormat.ARGBHalf;
+            cmd.SetGlobalVector("_SusrJitter",new Vector4(jitter.x,jitter.y,0,0));
+            cmd.SetGlobalFloat("_ReflectionStrength",ssr?cfg.reflections:0);
+            cmd.SetGlobalFloat("_FilterLocal",cfg.filterLocalShadows?1:0);
             int samples=LastSamples=BeginTargets(cam,w,h,format);
             cmd.SetGlobalFloat("_SusrSpecularFilter",cfg.edgeSmoothing?cfg.specularFilter:0);
-            cmd.ClearRenderTarget(true,true,cam.backgroundColor.linear);
+            var clear=cam.backgroundColor.linear;
+            clear.a=0;
+            cmd.ClearRenderTarget(true,true,clear);
             cmd.BeginSample("SUSR.Forward");
             Draw(ctx,cam,cull,litTag);
             if(cam.clearFlags==CameraClearFlags.Skybox && RenderSettings.skybox)
@@ -204,10 +238,22 @@ namespace SUSR
             cmd.BeginSample("SUSR.Lens");
             bool shafts=cfg.shaftIntensity>0 && shadowed && !cam.orthographic;
             cmd.SetGlobalFloat("_ShaftIntensity",shafts?cfg.shaftIntensity:0);
-            if(shafts)
+            float radius=cam.orthographic?0:Mathf.Clamp(cfg.occlusionRadius,0,3);
+            cmd.SetGlobalFloat("_OcclusionRadius",radius);
+            cmd.SetGlobalVector("_SusrGrade",new Vector4(cfg.saturation,cfg.contrast,cfg.vignette,0));
+            if(shafts || ssr || history!=null || radius>0)
             {
-                var inverse=(GL.GetGPUProjectionMatrix(cam.projectionMatrix,true)*cam.worldToCameraMatrix).inverse;
-                cmd.SetGlobalMatrix("_SusrInverse",inverse);
+                cmd.SetGlobalMatrix("_SusrInverse",viewProjection.inverse);
+                cmd.SetGlobalMatrix("_SusrCurrent",viewProjection);
+            }
+            if(ssr)
+            {
+                cmd.BeginSample("SUSR.Reflections");
+                cmd.GetTemporaryRT(reflection,(w+1)/2,(h+1)/2,0,FilterMode.Bilinear,RenderTextureFormat.ARGBHalf);
+                cmd.SetGlobalInt("_ReflectionSteps",Mathf.Clamp(cfg.reflectionSteps,6,48));
+                cmd.SetGlobalFloat("_ReflectionRange",cfg.reflectionRange);
+                cmd.Blit(hdr,reflection,fx,8);
+                cmd.EndSample("SUSR.Reflections");
             }
             if(cfg.bloom>0 || shafts){
                 cmd.GetTemporaryRT(bright,qw,qh,0,FilterMode.Bilinear,format);
@@ -216,8 +262,18 @@ namespace SUSR
                 cmd.ReleaseTemporaryRT(blur);
             }
             RenderTargetIdentifier output=cam.targetTexture ? new RenderTargetIdentifier(cam.targetTexture) : new RenderTargetIdentifier(BuiltinRenderTextureType.CameraTarget);
-            cmd.SetGlobalFloat("_FilterEdges",cfg.edgeSmoothing && samples==1?1f:0f);
-            cmd.Blit(hdr,output,fx,3);
+            cmd.SetGlobalFloat("_FilterEdges",cfg.edgeSmoothing && samples==1 && history==null?1f:0f);
+            if(history==null)cmd.Blit(hdr,output,fx,3);
+            else
+            {
+                cmd.BeginSample("SUSR.Temporal");
+                cmd.GetTemporaryRT(currentColor,w,h,0,FilterMode.Bilinear,format);
+                cmd.Blit(hdr,currentColor,fx,3);
+                history.Resolve(cmd,cam,fx,viewProjection,currentColor,output,cfg.temporalWeight);
+                cmd.ReleaseTemporaryRT(currentColor);
+                cmd.EndSample("SUSR.Temporal");
+            }
+            if(ssr)cmd.ReleaseTemporaryRT(reflection);
             if(cfg.bloom>0 || shafts)cmd.ReleaseTemporaryRT(bright);
             cmd.ReleaseTemporaryRT(hdr);cmd.ReleaseTemporaryRT(depth);
             cmd.EndSample("SUSR.Lens");
@@ -231,6 +287,14 @@ namespace SUSR
         }
         protected override void Render(ScriptableRenderContext ctx,List<Camera> cameras)
         {
+            unused.Clear();
+            foreach(var entry in histories)
+                if(!entry.Key || Time.frameCount-entry.Value.LastFrame>8)unused.Add(entry.Key);
+            foreach(var key in unused)
+            {
+                histories[key].Dispose();
+                histories.Remove(key);
+            }
             BeginContextRendering(ctx,cameras);
             foreach(var cam in cameras){
                 BeginCameraRendering(ctx,cam);RenderOne(ctx,cam);EndCameraRendering(ctx,cam);

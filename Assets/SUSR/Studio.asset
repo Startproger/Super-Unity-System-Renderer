@@ -38,6 +38,15 @@ MonoBehaviour:
   bloom: 0.21
   threshold: 1
   contactAO: 0.54
+  occlusionRadius: 0
+  saturation: 0.96
+  contrast: 1
+  vignette: 0
   edgeSmoothing: 1
   sampling: 4
   specularFilter: 0.12
+  temporalWeight: 0.83
+  reflections: 0
+  reflectionSteps: 20
+  reflectionRange: 16
+  filterLocalShadows: 0

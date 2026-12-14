@@ -41,7 +41,8 @@ Shader "SUSR/Meridian"
    float4x4 _SunVP;
    float3 _SunColor,_SunDir,_Horizon;
    float4 _Air,_ShadowParams;
-   float _CastSun, _SusrSpecularFilter;
+   float _CastSun, _SusrSpecularFilter, _WriteDepth, _ReflectionStrength;
+   float2 _SusrJitter;
 
    struct A {float4 p:POSITION;float3 n:NORMAL;float4 t:TANGENT;float2 uv:TEXCOORD0;float2 lm:TEXCOORD1;UNITY_VERTEX_INPUT_INSTANCE_ID};
    struct B {float4 p:SV_POSITION;float2 uv:TEXCOORD0;float3 world:TEXCOORD1;float3 n:TEXCOORD2;float4 t:TEXCOORD3;float2 lm:TEXCOORD4;};
@@ -49,6 +50,7 @@ Shader "SUSR/Meridian"
      UNITY_SETUP_INSTANCE_ID(i);
      B o;
      o.p=UnityObjectToClipPos(i.p);
+     o.p.xy+=_SusrJitter*o.p.w;
      o.world=mul(unity_ObjectToWorld,i.p).xyz;
      o.uv=TRANSFORM_TEX(i.uv,_BaseMap);
      o.lm=i.lm*unity_LightmapST.xy+unity_LightmapST.zw;
@@ -114,7 +116,10 @@ Shader "SUSR/Meridian"
      Surface s={i.world,n,v,diff,f0,a2,nv};
      c+=localLighting(s);
      c+=_Radiance.rgb;
-     return float4(lerp(_Horizon,c,exp2(-dist*_Air.y)),base.a);
+     float a=base.a;
+     if(_ReflectionStrength>0 && _WriteDepth>.5)
+         a=smoothstep(.42,.86,smooth)*saturate(.16+.55*metal+.55*fifth(1-nv));
+     return float4(lerp(_Horizon,c,exp2(-dist*_Air.y)),a);
    }
    ENDHLSL
   }

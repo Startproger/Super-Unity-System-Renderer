@@ -12,7 +12,7 @@ StructuredBuffer<LocalLight> _SusrLights;
 StructuredBuffer<uint> _SusrCells;
 float4 _Grid, _LocalBias, _CascadeSphere[2];
 float4x4 _GridVP, _LocalVP[64], _CascadeVP[2];
-float _UseCascades, _ReadBake;
+float _UseCascades, _ReadBake, _FilterLocal;
 UNITY_DECLARE_SHADOWMAP(_LocalAtlas);
 
 float shadowDepth(float value)
@@ -39,11 +39,16 @@ float localShadow(LocalLight light,float3 world,float3 towardLight,float nl)
     if(clipPos.w<=0)return 1;
     float3 uv=clipPos.xyz/clipPos.w*.5+.5;
     if(any(uv<0)||any(uv>1))return 1;
-    float guard=_LocalBias.y*_LocalBias.w*.53;
+    float guard=_LocalBias.y*_LocalBias.w*(_FilterLocal>.5?1.35:.53);
     float row=floor(index*_LocalBias.z);
     uv.xy=(clamp(uv.xy,guard,1-guard)+float2(index-row*_LocalBias.w,row))*_LocalBias.z;
     uv.z=shadowDepth(uv.z);
-    return lerp(1,UNITY_SAMPLE_SHADOW(_LocalAtlas,uv),light.cone.w);
+    if(_FilterLocal<.5)return lerp(1,UNITY_SAMPLE_SHADOW(_LocalAtlas,uv),light.cone.w);
+    float3 d=float3(_LocalBias.yy*.75,0);
+    float3 other=float3(d.x,-d.y,0);
+    float visibility=.25*(UNITY_SAMPLE_SHADOW(_LocalAtlas,uv+d)+UNITY_SAMPLE_SHADOW(_LocalAtlas,uv-d)
+        +UNITY_SAMPLE_SHADOW(_LocalAtlas,uv+other)+UNITY_SAMPLE_SHADOW(_LocalAtlas,uv-other));
+    return lerp(1,visibility,light.cone.w);
 }
 float sampleSun(float3 q,float2 texel)
 {

@@ -102,22 +102,34 @@ Shader "Hidden/SUSR/Lens"
         float3 filtered=.5*(readColor(uv-offset)+readColor(uv+offset));
         return lerp(c,filtered,smoothstep(.09,.5,(hi-lo)/(.04+hi))*.76);
     }
+    #include "ScreenEffects.hlsl"
     float4 finish(v2f_img i):SV_Target{
         float2 uv=i.uv;
         float3 c=readColor(uv);
         if(_FilterEdges>0)c=smoothEdges(uv,c);
-        if(_Lens.w>0){
+        if(_Lens.w>0 && _OcclusionRadius>0){
+            if(eye(uv)<_ProjectionParams.z*.995)c*=1-obscurance(uv)*_Lens.w;
+        }
+        else if(_Lens.w>0){
             float z=eye(uv);
             float2 s=_Pixel.xy*clamp(64/max(1,z),2,13);
             float ao=contact(uv,s*float2(1,0),z)+contact(uv,s*float2(0,1),z)+contact(uv,s*.49,z)+contact(uv,s*float2(.49,-.49),z);
             c*=1-saturate(ao*.25)*_Lens.w;
         }
         if(_Lens.z>0 || _ShaftIntensity>0)c+=tex2D(_SusrBright,uv).rgb;
+        if(_ReflectionStrength>0){
+            float4 hit=tex2D(_SusrReflection,uv);
+            float diff=abs(eye(uv)-hit.a)/max(.1,hit.a);
+            c+=hit.rgb*_ReflectionStrength*(1-smoothstep(.025,.12,diff));
+        }
         c*=_Lens.x;
         // Filmic shoulder with a softer response in the first stop.
         c*=.60;
         c=saturate((c*(2.51*c+.021))/(c*(2.43*c+.59)+.14));
-        c=lerp(luma(c).xxx,c,.96);
+        c=lerp(luma(c).xxx,c,_SusrGrade.x);
+        c=saturate((c-.18)*_SusrGrade.y+.18);
+        float2 radial=uv*2-1;
+        c*=1-_SusrGrade.z*smoothstep(.16,1.8,dot(radial,radial));
         return float4(c,1);
     }
 
@@ -131,9 +143,12 @@ Shader "Hidden/SUSR/Lens"
     struct Resolved { float4 color:SV_Target0; float depth:SV_Depth; };
     Resolved resolvePixel(int2 pixel,int count){
         float4 sum=0;
+        float mask=0;
         float z=_SusrDepthMS.Load(pixel,0);
         [unroll] for(int j=0;j<count;j++){
-            float3 c=min(_SusrColorMS.Load(pixel,j).rgb,64000);
+            float4 tap=_SusrColorMS.Load(pixel,j);
+            mask+=tap.a;
+            float3 c=min(tap.rgb,64000);
             float w=rcp(1+_Lens.x*luma(c));
             sum+=float4(c,1)*w;
             float raw=_SusrDepthMS.Load(pixel,j);
@@ -144,7 +159,7 @@ Shader "Hidden/SUSR/Lens"
             #endif
         }
         Resolved o;
-        o.color=float4(sum.rgb/sum.a,1);
+        o.color=float4(sum.rgb/sum.a,mask/count);
         o.depth=z;
         return o;
     }
@@ -194,6 +209,27 @@ Shader "Hidden/SUSR/Lens"
         #pragma target 4.5
         #pragma vertex screenTriangle
         #pragma fragment resolveFour
+        ENDHLSL
+    }
+    Pass {
+        HLSLPROGRAM
+        #pragma target 4.5
+        #pragma vertex vert_img
+        #pragma fragment temporal
+        ENDHLSL
+    }
+    Pass {
+        HLSLPROGRAM
+        #pragma target 4.5
+        #pragma vertex vert_img
+        #pragma fragment present
+        ENDHLSL
+    }
+    Pass {
+        HLSLPROGRAM
+        #pragma target 4.5
+        #pragma vertex vert_img
+        #pragma fragment reflections
         ENDHLSL
     }
  }
