@@ -1,5 +1,5 @@
 # SUSR
 
-Super Unity System Renderer is a custom Scriptable Render Pipeline for Unity 6000.6.7f1. Tested on Windows with DirectX 12.
+Shader source for the Super Unity System Renderer (SUSR) in Unity.
 
-Copy Assets/SUSR and Assets/SUSR.meta into your project's Assets folder. In Unity select Tools → SUSR → Activate for current quality. Assign a material using the SUSR/Meridian shader to a mesh, and add a camera and directional light. Use a project with Linear color space.
+`Assets/SUSR/Meridian.shader` contains the material shader and includes `Lighting.hlsl`. It expects the custom SUSR render pipeline to provide its lighting and shadow data.

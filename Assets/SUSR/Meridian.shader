@@ -156,5 +156,4 @@ Shader "SUSR/Meridian"
     ENDHLSL
   }
  }
- CustomEditor "SUSR.Editor.MeridianInspector"
 }
